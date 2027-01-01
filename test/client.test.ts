@@ -160,3 +160,57 @@ test('optional SOAP uses SCPD allowlist and never sends authentication cookies',
   mock.state.soapFault=true;
   await assert.rejects(client.soap!.call('urn:upnp-org:serviceId:WANIPConn1','GetExternalIPAddress'),code('ROUTER_REJECTED'));
 });
+test('DHCP DNS helper changes only DNS servers and verifies read-back',async t=>{
+  const {client,mock}=await fixture(t,{allowWrites:true});
+  const before={...mock.state.dhcp};
+  const result=await client.setDhcpDns({primary:'198.51.100.2',secondary:'198.51.100.2',confirm:true});
+  assert.deepEqual(mock.state.dhcp,{...before,DNSServer1:'198.51.100.2',DNSServer2:'198.51.100.2'});
+  assert.deepEqual(result.changes.map(c=>c.field),['DNSServer1','DNSServer2']);
+  assert.equal(mock.state.writes,1);
+  const sent=new URLSearchParams(mock.requests.find(r=>r.method==='POST'&&r.tag===DHCP)!.body);
+  assert.equal(sent.get('MinAddress'),before.MinAddress);assert.equal(sent.get('DnsServerSource'),'0');
+});
+test('DHCP DNS helper validates input and requires confirmation',async t=>{
+  const {client,mock}=await fixture(t,{allowWrites:true});
+  await assert.rejects(client.setDhcpDns({primary:'not-an-ip',secondary:'198.51.100.2',confirm:true}),code('VALIDATION'));
+  // Live firmware silently discards the whole apply when secondary DNS is empty.
+  await assert.rejects(client.setDhcpDns({primary:'198.51.100.2',secondary:'',confirm:true}),code('VALIDATION'));
+  await assert.rejects(client.setDhcpDns({primary:'198.51.100.2',secondary:'198.51.100.2',confirm:false}),code('POLICY'));
+  assert.equal(mock.state.writes,0);
+});
+
+test('IPv6 DNS helper patches only the IPv6 servers and preserves IPv4 DNS',async t=>{
+  const {client,mock}=await fixture(t,{allowWrites:true});
+  const before={...mock.state.dns};
+  const result=await client.setDnsIpv6({primary:'2001:db8::53',secondary:'2001:db8::54',confirm:true});
+  assert.deepEqual(mock.state.dns,{...before,SerIPv6Address1:'2001:db8::53',SerIPv6Address2:'2001:db8::54'});
+  assert.deepEqual(result.changes.map(c=>c.field),['SerIPv6Address1','SerIPv6Address2']);
+  assert.equal(mock.state.writes,1);
+  const sent=new URLSearchParams(mock.requests.find(r=>r.method==='POST'&&r.tag==='dns_localdns_lua.lua')!.body);
+  assert.equal(sent.get('SerIPAddress1'),'0.0.0.0');assert.equal(sent.get('SerIPAddress2'),'0.0.0.0');
+});
+test('IPv6 DNS helper validates input and requires confirmation',async t=>{
+  const {client,mock}=await fixture(t,{allowWrites:true});
+  await assert.rejects(client.setDnsIpv6({primary:'198.51.100.2',secondary:'2001:db8::54',confirm:true}),code('VALIDATION'));
+  await assert.rejects(client.setDnsIpv6({primary:'2001:db8::53',secondary:'',confirm:true}),code('VALIDATION'));
+  await assert.rejects(client.setDnsIpv6({primary:'2001:db8::53',secondary:'2001:db8::54',confirm:false}),code('POLICY'));
+  assert.equal(mock.state.writes,0);
+});
+
+test('LAN IPv6 DNS origin helper changes only Ipv6DnsOrigin and preserves DHCP settings',async t=>{
+  const {client,mock}=await fixture(t,{allowWrites:true});
+  const dhcp={...mock.state.dhcp}, landns={...mock.state.landns};
+  const result=await client.setLanIpv6DnsOrigin({origin:'0',confirm:true});
+  assert.deepEqual(mock.state.landns,{...landns,Ipv6DnsOrigin:'0'});
+  assert.deepEqual(mock.state.dhcp,dhcp);
+  assert.deepEqual(result.changes.map(c=>c.field),['Ipv6DnsOrigin']);
+  assert.equal(mock.state.writes,1);
+  const sent=new URLSearchParams(mock.requests.find(r=>r.method==='POST'&&r.tag===DHCP)!.body);
+  assert.equal(sent.get('Ipv6DnsOrigin'),'0');assert.equal(sent.get('DNSServer1'),dhcp.DNSServer1);
+});
+test('LAN IPv6 DNS origin helper validates input and requires confirmation',async t=>{
+  const {client,mock}=await fixture(t,{allowWrites:true});
+  await assert.rejects(client.setLanIpv6DnsOrigin({origin:'2' as '0',confirm:true}),code('VALIDATION'));
+  await assert.rejects(client.setLanIpv6DnsOrigin({origin:'0',confirm:false}),code('POLICY'));
+  assert.equal(mock.state.writes,0);
+});

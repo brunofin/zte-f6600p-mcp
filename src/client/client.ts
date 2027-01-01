@@ -13,6 +13,7 @@ import { SoapClient } from './soap.js';
 const RESERVED = new Set(['_type', '_tag', '_sessionTOKEN', 'IF_ACTION', 'encode', 'Check']);
 export const DHCP = 'Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua';
 export const RADIO = 'wlan_wlanbasicadconf_lua.lua';
+export const LOCAL_DNS = 'dns_localdns_lua.lua';
 export const SSID = 'wlan_wlansssidconf_lua.lua';
 
 /** No MCP imports, global configuration, persistent cookies, logging or auto-discovery. */
@@ -207,14 +208,40 @@ export class RouterClient {
     this.authorize('configuration_write', patch.confirm);
     if (!patch.start && !patch.end) throw new RouterError('VALIDATION', 'At least one DHCP boundary is required.');
     for (const value of [patch.start, patch.end]) if (value !== undefined && isIP(value) !== 4) throw new RouterError('VALIDATION', 'DHCP boundaries must be IPv4 addresses.');
+    return this.patchDhcpBasic({ MinAddress: patch.start, MaxAddress: patch.end });
+  }
+  /**
+   * Patch the IPv4 DNS servers handed out by DHCP (manual DNS mode); all other DHCP settings are preserved.
+   * Both servers are required: live F6600P firmware silently discards the entire apply when DNSServer2 is empty.
+   * To hand out a single resolver, pass the same address as primary and secondary.
+   */
+  async setDhcpDns(patch: { primary: string; secondary: string; confirm: boolean }): Promise<VerifiedUpdate> {
+    this.authorize('configuration_write', patch.confirm);
+    if (isIP(patch.primary) !== 4) throw new RouterError('VALIDATION', 'Primary DNS must be an IPv4 address.');
+    if (isIP(patch.secondary) !== 4) throw new RouterError('VALIDATION', 'Secondary DNS must be an IPv4 address (firmware ignores empty values; repeat the primary for a single resolver).');
+    return this.patchDhcpBasic({ DNSServer1: patch.primary, DNSServer2: patch.secondary }, { DnsServerSource: '0' });
+  }
+  /**
+   * Set the hidden LAN IPv6 DNS origin on the DHCP page (OBJ_LANDNS_ID.Ipv6DnsOrigin): '1' passes on the
+   * WAN-learned DNS (factory), '0' selects a specific DNS address. All DHCP settings are preserved.
+   */
+  async setLanIpv6DnsOrigin(patch: { origin: '0' | '1'; confirm: boolean }): Promise<VerifiedUpdate> {
+    this.authorize('configuration_write', patch.confirm);
+    if (patch.origin !== '0' && patch.origin !== '1') throw new RouterError('VALIDATION', 'IPv6 DNS origin must be 0 or 1.');
+    return this.patchDhcpBasic({}, {}, { Ipv6DnsOrigin: patch.origin });
+  }
+  private async patchDhcpBasic(requested: Record<string, string | undefined>, required: Record<string, string> = {}, landns: Record<string, string> = {}): Promise<VerifiedUpdate> {
+    const target = Object.fromEntries(Object.entries(requested).filter(([, v]) => v !== undefined)) as Record<string, string>;
     return this.transaction(async () => {
       const endpoint = endpointFor(DHCP);
       const before = await this.readRaw(endpoint, {});
       const main = before.objects.OBJ_Br0AndDhcpsHosCfg_ID?.[0];
       const option = before.objects.OBJ_OPTTFTPSERV_ID?.[0];
       if (!main || !option) throw new RouterError('PROTOCOL', 'Expected DHCP objects are missing.');
-      const start = patch.start ?? main.MinAddress!, end = patch.end ?? main.MaxAddress!;
-      validateRange(start, end, main.IPAddr!, main.SubMask!);
+      for (const [key, value] of Object.entries(required)) if (main[key] !== value) throw new RouterError('VALIDATION', `DHCP ${key} is not in the mode this helper supports.`);
+      if (target.MinAddress !== undefined || target.MaxAddress !== undefined) {
+        validateRange(target.MinAddress ?? main.MinAddress!, target.MaxAddress ?? main.MaxAddress!, main.IPAddr!, main.SubMask!);
+      }
       const fields: Fields = { IF_URL_HOST: new URL(this.origin).hostname, _InstID: option._InstID!, IPRouters: '' };
       for (const key of ['IPAddr', 'SubMask', 'SubnetMask', 'MinAddress', 'MaxAddress', 'DNSServer1', 'DNSServer2', 'LeaseTime', 'ServerEnable', 'DnsServerSource']) {
         if (main[key] === undefined) throw new RouterError('PROTOCOL', 'Missing preserved DHCP setting.');
@@ -224,13 +251,48 @@ export class RouterClient {
         if (option[key] === undefined) throw new RouterError('PROTOCOL', 'Missing preserved DHCP option setting.');
         fields[key] = option[key];
       }
-      fields.MinAddress = start; fields.MaxAddress = end;
+      Object.assign(fields, target, landns);
       await this.actionRaw({ handler: DHCP, action: 'Apply', parameters: fields, confirm: true });
       const after = await this.readRaw(endpoint, {});
       const differences = changes(before, after);
-      if (after.objects.OBJ_Br0AndDhcpsHosCfg_ID?.[0]?.MinAddress !== start || after.objects.OBJ_Br0AndDhcpsHosCfg_ID?.[0]?.MaxAddress !== end ||
-          differences.some(c => c.object !== 'OBJ_Br0AndDhcpsHosCfg_ID' || !['MinAddress', 'MaxAddress'].includes(c.field))) {
+      const afterMain = after.objects.OBJ_Br0AndDhcpsHosCfg_ID?.[0];
+      const afterLandns = after.objects.OBJ_LANDNS_ID?.[0];
+      const permitted = (c: { object: string; field: string }) =>
+        (c.object === 'OBJ_Br0AndDhcpsHosCfg_ID' && c.field in target) || (c.object === 'OBJ_LANDNS_ID' && c.field in landns);
+      if (Object.entries(target).some(([key, value]) => afterMain?.[key] !== value) ||
+          Object.entries(landns).some(([key, value]) => afterLandns?.[key] !== value) ||
+          differences.some(c => !permitted(c))) {
         throw new RouterError('VERIFICATION', 'DHCP write may have applied, but read-back differs from the requested patch. Do not retry blindly.');
+      }
+      return { changes: differences, settings: safeResponse(after) };
+    });
+  }
+  /**
+   * Patch the router's IPv6 DNS servers (Internet -> DNS page); the IPv4 servers are preserved.
+   * Both servers are required, mirroring the DHCP DNS firmware quirk: repeat the primary for a single resolver.
+   */
+  async setDnsIpv6(patch: { primary: string; secondary: string; confirm: boolean }): Promise<VerifiedUpdate> {
+    this.authorize('configuration_write', patch.confirm);
+    if (isIP(patch.primary) !== 6 || isIP(patch.secondary) !== 6) throw new RouterError('VALIDATION', 'Both IPv6 DNS servers must be IPv6 addresses (repeat the primary for a single resolver).');
+    const target = { SerIPv6Address1: patch.primary, SerIPv6Address2: patch.secondary };
+    return this.transaction(async () => {
+      const endpoint = endpointFor(LOCAL_DNS);
+      const before = await this.readRaw(endpoint, {});
+      const main = before.objects.OBJ_DNS_ID?.[0];
+      if (!main) throw new RouterError('PROTOCOL', 'Expected DNS object is missing.');
+      const fields: Fields = { IF_URL_HOST: new URL(this.origin).hostname };
+      for (const key of ['_InstID', 'SerIPAddress1', 'SerIPAddress2']) {
+        if (main[key] === undefined) throw new RouterError('PROTOCOL', 'Missing preserved DNS setting.');
+        fields[key] = main[key];
+      }
+      Object.assign(fields, target);
+      await this.actionRaw({ handler: LOCAL_DNS, action: 'Apply', parameters: fields, confirm: true });
+      const after = await this.readRaw(endpoint, {});
+      const differences = changes(before, after);
+      const afterMain = after.objects.OBJ_DNS_ID?.[0];
+      if (Object.entries(target).some(([key, value]) => afterMain?.[key] !== value) ||
+          differences.some(c => c.object !== 'OBJ_DNS_ID' || !(c.field in target))) {
+        throw new RouterError('VERIFICATION', 'DNS write may have applied, but read-back differs from the requested patch. Do not retry blindly.');
       }
       return { changes: differences, settings: safeResponse(after) };
     });

@@ -20,6 +20,8 @@ export async function mockRouter() {
     dhcp: { _InstID: 'IGD', IPAddr: '198.51.100.1', SubMask: '255.255.255.0', SubnetMask: '255.255.255.0',
       MinAddress: '198.51.100.20', MaxAddress: '198.51.100.200', DNSServer1: '203.0.113.53', DNSServer2: '',
       LeaseTime: '3600', ServerEnable: '1', DnsServerSource: '0' } as Record<string,string>,
+    landns: { _InstID: 'IGD', Ipv4DnsOrigin: '1', IPv4AssignLANIP: '0', Ipv6DnsOrigin: '1', IPv6AssignLANIP: '0' } as Record<string,string>,
+    dns: { _InstID: 'IGD', SerIPAddress1: '0.0.0.0', SerIPAddress2: '0.0.0.0', SerIPv6Address1: '::', SerIPv6Address2: '::', DomainName: '' } as Record<string,string>,
     option: { _InstID: 'DEV.V4DP.Sr.Pl1.Op1', OptEnable: '0', OptCode: '66', OptValue: '' },
     radios: [
       { _InstID: 'DEV.WIFI.RD1', Band: '2.4GHz', Standard: 'b,g', '11nMode': '0', BandWidth: '20MHz',
@@ -92,7 +94,7 @@ export async function mockRouter() {
         'wlan_wlanbasicadconf_lua.lua':'wlanBasic','wlan_wlansssidconf_lua.lua':'wlanBasic',
         'wlan_wlanstatus_lua.lua':'localNetStatus','wlan_client_stat_lua.lua':'localNetStatus',
         'devmgr_statusmgr_lua.lua':'statusMgr','wan_internetstatus_lua.lua':'ethWanStatus',
-        'topo_lua.lua':'mmTopology','devauth_accountmgr_lua.lua':'accountMgr',
+        'topo_lua.lua':'mmTopology','devauth_accountmgr_lua.lua':'accountMgr','dns_localdns_lua.lua':'dns',
       };
       if (expected[tag] && state.page!==expected[tag]) {
         state.contextFailures++; response.end('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>'); return;
@@ -108,7 +110,8 @@ export async function mockRouter() {
           state.badChecks++; response.end('<ajax_response_xml_root><IF_ERRORSTR>Invalid request</IF_ERRORSTR><IF_ERRORID>1</IF_ERRORID></ajax_response_xml_root>'); return;
         }
         if (state.failWrite) { response.end('<ajax_response_xml_root><IF_ERRORSTR>example-secret-server-error</IF_ERRORSTR><IF_ERRORID>2</IF_ERRORID></ajax_response_xml_root>'); return; }
-        if (tag==='Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua') for (const [key,value] of params) if (key in state.dhcp && key!=='_InstID') state.dhcp[key]=value;
+        if (tag==='Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua') for (const [key,value] of params) { if (key in state.dhcp && key!=='_InstID') state.dhcp[key]=value; if (key in state.landns && key!=='_InstID') state.landns[key]=value; }
+        if (tag==='dns_localdns_lua.lua') for (const [key,value] of params) if (key in state.dns && key!=='_InstID') state.dns[key]=value;
         if (tag==='wlan_wlanbasicadconf_lua.lua') {
           const radio=state.radios.find(r=>r._InstID===params.get('_InstID'))!;
           for(const [key,value] of params) if(key in radio)radio[key]=value;
@@ -117,7 +120,8 @@ export async function mockRouter() {
         }
         if(state.expireNextWrite) { state.expireNextWrite=false;authenticated=false;response.end('<ajax_response_xml_root><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></ajax_response_xml_root>');return; }
       }
-      if(tag==='Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua') response.end(xml({OBJ_Br0AndDhcpsHosCfg_ID:[state.dhcp],OBJ_OPTTFTPSERV_ID:[state.option],OBJ_LANDNS_ID:[{_InstID:'IGD',Ipv4DnsOrigin:'1'}]}));
+      if(tag==='Localnet_LanMgrIpv4_DHCPBasicCfg_lua.lua') response.end(xml({OBJ_Br0AndDhcpsHosCfg_ID:[state.dhcp],OBJ_OPTTFTPSERV_ID:[state.option],OBJ_LANDNS_ID:[state.landns]}));
+      else if(tag==='dns_localdns_lua.lua') response.end(xml({OBJ_DNS_ID:[state.dns]}));
       else if(tag==='wlan_wlanbasicadconf_lua.lua') response.end(xml({OBJ_WLANSETTING_ID:state.radios,OBJ_CHANNEL_ID:[{_InstID:'channel-example',Channel:'1'}]}));
       else if(tag==='wlan_wlansssidconf_lua.lua') response.end(xml({OBJ_WLANAP_ID:[{_InstID:'DEV.WIFI.AP1',ESSID:'EXAMPLE-NETWORK',Enable:'1',WEPKeyIndex:'1'}],OBJ_WLANPSK_ID:[{_InstID:'DEV.WIFI.AP1.PSK1',KeyPassphrase:encryptField(state.wifiSecret,state.token,[...state.token].reverse().join(''))}],OBJ_WLANWEPKEY_ID:[{_InstID:'DEV.WIFI.AP1.WEP1',WEPKey:''}]},['KeyPassphrase','WEPKey']));
       else if(tag==='devauth_accountmgr_lua.lua') response.end(xml({OBJ_USERINFO_ID:[{_InstID:'IGD',Username:'example-user',Right:'2'}]},['Password','NewPassword']));
