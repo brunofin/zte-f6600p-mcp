@@ -2,7 +2,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const skip = new Set(['node_modules', '.git', 'dist', 'coverage']);
+// private/ and captures/ are git-ignored local evidence folders and are never published.
+const skip = new Set(['node_modules', '.git', 'dist', 'coverage', 'private', 'captures']);
 const findings = [];
 async function scan(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {

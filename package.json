@@ -5,8 +5,13 @@
   "description": "Independent ZTE F6600P HTTP client, endpoint research and MCP blueprint",
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=22" },
-  "exports": { ".": "./dist/client/index.js", "./mcp": "./dist/mcp/server.js" },
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./dist/client/index.js",
+    "./mcp": "./dist/mcp/server.js"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.tools.json",
@@ -21,7 +26,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "fast-xml-parser": "5.12.0",
+    "fast-xml-parser": "5.12.2",
     "got": "16.2.0",
     "tough-cookie": "6.0.2",
     "zod": "4.6.7"
